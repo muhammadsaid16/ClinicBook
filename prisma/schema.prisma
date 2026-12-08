@@ -1,7 +1,7 @@
 // ClinicBook — appointment booking platform.
 // Dev default: SQLite (file:./dev.db) so the project runs with zero infra.
-// Production: switch provider to "postgresql" and point DATABASE_URL at the
-// Postgres instance from docker-compose.yml, then `bunx prisma migrate dev`.
+// Docker/production: prisma/schema.postgres.prisma (PostgreSQL) is copied
+// over this file by the Dockerfile build stage — keep the two in sync.
 // All money is stored as integer cents (priceCents / amountCents) — never floats.
 
 generator client {

@@ -1,4 +1,25 @@
 services:
+  api:
+    build: .
+    container_name: clinicbook-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://clinicbook:clinicbook@postgres:5432/clinicbook
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev-access-secret-change-me}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev-refresh-secret-change-me}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-dev-webhook-secret-change-me}
+      APP_ENV: ${APP_ENV:-development}
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
     container_name: clinicbook-postgres
@@ -8,7 +29,7 @@ services:
       POSTGRES_PASSWORD: clinicbook
       POSTGRES_DB: clinicbook
     ports:
-      - "5432:5432"
+      - "${PG_PORT:-5432}:5432"
     volumes:
       - clinicbook-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -23,7 +44,7 @@ services:
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     volumes:
       - clinicbook-redisdata:/data
     healthcheck:

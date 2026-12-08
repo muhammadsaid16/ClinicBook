@@ -1,0 +1,174 @@
+// ClinicBook — appointment booking platform (PostgreSQL variant).
+// Used by the Dockerfile: the build stage copies this file over
+// prisma/schema.prisma before `prisma generate`. Local dev and tests use
+// the SQLite schema.prisma instead. Keep the two files in sync — the only
+// intended difference is the datasource provider below.
+// All money is stored as integer cents (priceCents / amountCents) — never floats.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                      String    @id @default(cuid())
+  email                   String    @unique
+  passwordHash            String
+  fullName                String
+  phone                   String?
+  role                    String    @default("PATIENT") // PATIENT | DOCTOR | ADMIN
+  isEmailVerified         Boolean   @default(false)
+  emailVerifyTokenHash    String?
+  emailVerifyExpiresAt    DateTime?
+  passwordResetTokenHash  String?
+  passwordResetExpiresAt  DateTime?
+  refreshTokenHash        String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  doctorProfile DoctorProfile?
+  clinicsOwned  Clinic[]       @relation("ClinicOwner")
+  bookings      Booking[]      @relation("PatientBookings")
+  notifications Notification[]
+  reviews       Review[]       @relation("PatientReviews")
+}
+
+model Clinic {
+  id        String   @id @default(cuid())
+  name      String
+  address   String
+  phone     String?
+  email     String?  @unique
+  ownerId   String
+  owner     User     @relation("ClinicOwner", fields: [ownerId], references: [id])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  doctors  DoctorProfile[]
+  services MedicalService[]
+  bookings Booking[]
+}
+
+model DoctorProfile {
+  id                   String  @id @default(cuid())
+  userId               String  @unique
+  user                 User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clinicId             String
+  clinic               Clinic  @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  specialty            String
+  consultationFeeCents Int
+  bio                  String?
+  isAccepting          Boolean @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  workingHours WorkingHour[]
+  bookings     Booking[]
+  reviews      Review[]
+
+  @@index([clinicId, specialty])
+}
+
+model WorkingHour {
+  id        String @id @default(cuid())
+  doctorId  String
+  doctor    DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  dayOfWeek Int    // 0=Sunday .. 6=Saturday, JS Date.getUTCDay()
+  startTime String // "HH:mm" (UTC — see README "Known limitations")
+  endTime   String
+
+  @@unique([doctorId, dayOfWeek])
+}
+
+model MedicalService {
+  id              String   @id @default(cuid())
+  clinicId        String
+  clinic          Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  durationMinutes Int
+  priceCents      Int
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  bookings Booking[]
+
+  @@index([clinicId, isActive])
+}
+
+model Booking {
+  id            String @id @default(cuid())
+  patientId     String
+  patient       User           @relation("PatientBookings", fields: [patientId], references: [id])
+  doctorId      String
+  doctor        DoctorProfile  @relation(fields: [doctorId], references: [id])
+  clinicId      String
+  clinic        Clinic         @relation(fields: [clinicId], references: [id])
+  serviceId     String
+  service       MedicalService @relation(fields: [serviceId], references: [id])
+  startAt       DateTime
+  endAt         DateTime
+  status        String    @default("CONFIRMED") // CONFIRMED | CANCELLED | COMPLETED | NO_SHOW
+  paymentStatus String    @default("UNPAID")    // UNPAID | PAID | REFUNDED
+  notes         String?
+  cancelReason  String?
+  cancelledAt   DateTime?
+  reminderSentAt DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  payment Payment?
+  review  Review?
+
+  @@index([doctorId, startAt])
+  @@index([patientId, startAt])
+  @@index([status, startAt])
+}
+
+model Payment {
+  id           String   @id @default(cuid())
+  bookingId    String   @unique
+  booking      Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  amountCents  Int
+  currency     String   @default("EGP")
+  provider     String   @default("MOCK")
+  providerRef  String   @unique
+  status       String   @default("PENDING") // PENDING | PAID | FAILED | REFUNDED
+  paidAt       DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String   // BOOKING_CONFIRMED | BOOKING_CANCELLED | BOOKING Reminder | PAYMENT_PAID | ...
+  title     String
+  body      String
+  relatedId String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead])
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  bookingId String   @unique
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  patientId String
+  patient   User     @relation("PatientReviews", fields: [patientId], references: [id])
+  doctorId  String
+  doctor    DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  rating    Int      // 1..5, validated in DTO
+  comment   String?
+  createdAt DateTime @default(now())
+
+  @@index([doctorId, createdAt])
+}
