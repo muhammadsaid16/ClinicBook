@@ -131,19 +131,6 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = 'clinicbook.accessToken';
-
-export function getStoredToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  return window.localStorage.getItem(TOKEN_KEY);
-}
-
-export function storeToken(token: string | null): void {
-  if (typeof window === 'undefined') return;
-  if (token) window.localStorage.setItem(TOKEN_KEY, token);
-  else window.localStorage.removeItem(TOKEN_KEY);
-}
-
 async function parseError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { message?: string | string[] };
@@ -155,18 +142,38 @@ async function parseError(response: Response): Promise<string> {
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
-  const response = await fetch(`${API_URL}${path}`, {
+  const send = () => fetch(`${API_URL}${path}`, {
     ...init,
+    credentials: 'include',
     headers: {
       'content-type': 'application/json',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(init.headers ?? {}),
     },
   });
+  let response = await send();
+  if (response.status === 401 && !['/auth/login', '/auth/register', '/auth/refresh'].includes(path)) {
+    const refreshed = await refreshSession();
+    if (refreshed) response = await send();
+  }
   if (!response.ok) throw new ApiError(response.status, await parseError(response));
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+function refreshSession(): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = fetch(`${API_URL}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+    })
+      .then((response) => response.ok)
+      .catch(() => false)
+      .finally(() => { refreshInFlight = null; });
+  }
+  return refreshInFlight;
 }
 
 export function apiGet<T>(path: string): Promise<T> {
@@ -182,8 +189,6 @@ export function apiPatch<T>(path: string, body?: unknown): Promise<T> {
 }
 
 interface AuthResponse {
-  accessToken: string;
-  refreshToken: string;
   user: SafeUser;
 }
 

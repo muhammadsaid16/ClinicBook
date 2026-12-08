@@ -9,7 +9,10 @@ async function bootstrap() {
     rawBody: true,
   });
 
-  app.enableCors();
+  app.enableCors({
+    origin: process.env.FRONTEND_ORIGIN ?? 'http://localhost:3101',
+    credentials: true,
+  });
 
   const swaggerConfig = new DocumentBuilder()
     .setTitle('ClinicBook API')

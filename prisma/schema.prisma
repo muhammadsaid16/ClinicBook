@@ -60,6 +60,7 @@ model DoctorProfile {
   clinic               Clinic  @relation(fields: [clinicId], references: [id], onDelete: Cascade)
   specialty            String
   consultationFeeCents Int
+  bookingLockVersion  Int     @default(0)
   bio                  String?
   isAccepting          Boolean @default(true)
   createdAt            DateTime @default(now())

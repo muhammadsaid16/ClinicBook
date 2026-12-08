@@ -11,13 +11,15 @@ development, PostgreSQL + Redis in production via Docker Compose.
 
 - **Authentication & roles** — JWT access/refresh tokens with refresh-token
   rotation and reuse detection, `PATIENT / DOCTOR / ADMIN` RBAC, email
-  verification and password-reset tokens (hashed at rest, single-use, expiring)
+  verification and password-reset tokens (hashed at rest, single-use, expiring);
+  browser sessions use HttpOnly, SameSite cookies
 - **Clinics, doctors, services** — admin-managed clinics; doctors are created
   with their login in one transaction; per-doctor weekly working hours
 - **Availability engine** — slot generation from working hours + service
   duration, minus existing bookings; cached with version-based invalidation
-- **Race-safe booking** — the overlap check runs inside a DB transaction, so two
-  patients cannot book the same slot (loser gets `409`)
+- **Concurrent booking protection** — booking requests take a per-doctor DB row
+  lock before checking overlaps, so competing requests serialize and the loser
+  gets `409`
 - **Cancellation policy** — patients can cancel up to 24h before (configurable);
   paid bookings are auto-refunded on cancel
 - **Payments** — mock provider with a realistic flow: create intent → provider
@@ -83,11 +85,40 @@ docker compose up -d          # postgres:5432, redis:6379
 The schema intentionally avoids dialect-specific types (statuses are strings,
 money is integer cents), so switching providers is a one-line change.
 
+## Cloudflare Workers deployment
+
+The frontend uses vinext to run the existing Next.js App Router on Workers.
+Cloudflare currently documents vinext as beta, so keep the existing Next.js
+scripts available and review its compatibility dashboard before treating this
+deployment path as a stable production platform.
+
+The NestJS API runs in a Cloudflare Container and requires a Workers Paid plan.
+The API Worker configuration is [`wrangler.api.jsonc`](wrangler.api.jsonc).
+Before deploying it:
+
+1. Create a PostgreSQL database with a public TLS connection string and set it
+   as the `DATABASE_URL` Worker secret. The database must accept connections
+   from Cloudflare Containers.
+2. Set `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `PAYMENT_WEBHOOK_SECRET`,
+   and `FRONTEND_ORIGIN` as Worker secrets. Use distinct random secrets for
+   production. `FRONTEND_ORIGIN` must be the exact HTTPS frontend origin.
+3. Deploy with `bun run deploy:workers-api` from this repository root.
+4. Set `NEXT_PUBLIC_API_URL` to the HTTPS API origin, then build and deploy the
+   frontend from `frontend/` with `bun run build:vinext` and
+   `bun run deploy:vinext`.
+
+Use a custom domain for the frontend and API under the same registered site
+when using the app's `SameSite=Strict` authentication cookies. Separate
+`workers.dev` hostnames may be treated as cross-site by browsers and prevent
+those cookies from being sent. The frontend URL and API URL are not known until
+the Cloudflare Worker domains are assigned.
+
 ## Environment variables
 
 See [`.env.example`](.env.example). Required: `DATABASE_URL`,
 `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `PAYMENT_WEBHOOK_SECRET`
 (all validated at startup with Zod). Optional: `REDIS_URL`,
+`FRONTEND_ORIGIN` (default `http://localhost:3101`),
 `BOOKING_CANCEL_WINDOW_HOURS` (default 24), `PAYMENT_PROVIDER` (default `MOCK`).
 
 ## API overview
@@ -122,7 +153,7 @@ Real-time (client):
 
 ```ts
 import { io } from 'socket.io-client';
-const socket = io('http://localhost:3000', { auth: { token: accessToken } });
+const socket = io('http://localhost:3000', { withCredentials: true });
 socket.on('booking.created', (booking) => { /* … */ });
 ```
 
@@ -130,9 +161,10 @@ socket.on('booking.created', (booking) => { /* … */ });
 
 - A slot is `[start, start + service.duration)` and must fit inside the doctor's
   working hours for that weekday (UTC). Past slots are never offered or accepted.
-- Booking creation runs **inside a transaction**: re-read doctor/service,
-  verify working hours, check for an overlapping `CONFIRMED` booking, insert.
-  Concurrent requests for the same slot → exactly one `201`, the rest `409`.
+- Booking creation runs **inside a transaction**: it locks the doctor's row,
+  re-reads doctor/service, verifies working hours, checks for overlapping
+  `CONFIRMED` bookings, then inserts. Concurrent requests for one doctor
+  serialize; a request for an already-booked slot gets `409`.
 - Availability responses are cached per `(doctor, date, service)`; any
   create/cancel bumps a per-(doctor, day) **version counter**, invalidating all
   cached variants for that day at once.
@@ -147,10 +179,13 @@ webhook verifies `x-webhook-signature` with a timing-safe HMAC comparison,
 is safe to replay (already-`PAID` payments are no-ops), and updates
 `booking.paymentStatus` transactionally with the payment.
 
-Auth details: access tokens live 15m; refresh tokens 7d are stored only as
-SHA-256 hashes, rotate on every use, and carry a unique `jti` (so rotation
-within the same second still yields a distinct token). Presenting a
-rotated-out refresh token revokes the whole session (reuse detection).
+Auth details: browser access and refresh tokens are HttpOnly cookies; access
+tokens live 15m and refresh tokens 7d are stored server-side only as SHA-256
+hashes. Refresh tokens rotate on every use and carry a unique `jti` (so
+rotation within the same second still yields a distinct token). Presenting a
+rotated-out refresh token revokes the whole session (reuse detection). Set
+`FRONTEND_ORIGIN` to the exact frontend origin when deploying; production
+cookies require HTTPS.
 
 ## Tests
 
@@ -231,8 +266,8 @@ one-tap demo buttons for patient, doctor, and admin.
 
 - Designed and built a production-style NestJS 12 appointment-booking API
   (clinics, doctors, availability, bookings, payments, reviews, notifications).
-- Implemented race-safe slot booking with transactional overlap checks and
-  cache-versioned availability endpoints.
+- Implemented serialized slot booking with per-doctor database locking,
+  transactional overlap checks, and cache-versioned availability endpoints.
 - Built JWT auth with refresh-token rotation, reuse detection, and single-use
   hashed verification/reset tokens; RBAC via guards/decorators.
 - Integrated a payment flow with HMAC-signed, idempotent webhooks and
@@ -242,5 +277,5 @@ one-tap demo buttons for patient, doctor, and admin.
 - Covered core logic with unit tests and the full user journey with e2e tests
   (HTTP + WebSocket) against a real database.
 - Shipped a matching Next.js frontend covering all three roles — booking,
-  payments, live notifications, doctor schedule management, and admin
-  analytics — verified end-to-end in a real browser.
+  mock checkout, live notifications, doctor schedule management, and admin
+  analytics.

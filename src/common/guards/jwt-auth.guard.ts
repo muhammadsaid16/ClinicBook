@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { AuthenticatedUser, Role } from '../types.js';
+import { ACCESS_COOKIE, readCookie } from '../../auth/auth-cookies.js';
 
 interface AccessTokenPayload {
   sub: string;
@@ -15,9 +16,8 @@ interface AccessTokenPayload {
 }
 
 /**
- * Stateless JWT guard: verifies the Bearer access token and attaches
- * { id, email, role } to the request. Refresh tokens carry type:'refresh'
- * and are rejected here.
+ * Verifies an access cookie or Bearer token and attaches { id, email, role }
+ * to the request. Refresh tokens carry type:'refresh' and are rejected here.
  */
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -29,10 +29,12 @@ export class JwtAuthGuard implements CanActivate {
       user?: AuthenticatedUser;
     }>();
     const header = request.headers.authorization;
-    if (!header?.startsWith('Bearer ')) {
-      throw new UnauthorizedException('Missing Bearer token');
+    const token = header?.startsWith('Bearer ')
+      ? header.slice('Bearer '.length).trim()
+      : readCookie(request.headers.cookie, ACCESS_COOKIE);
+    if (!token) {
+      throw new UnauthorizedException('Missing access token');
     }
-    const token = header.slice('Bearer '.length).trim();
     try {
       const payload = await this.jwtService.verifyAsync<AccessTokenPayload>(token, {
         secret: process.env.JWT_ACCESS_SECRET,

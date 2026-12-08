@@ -37,7 +37,7 @@ export function NotificationsPanel({ onLiveEvent }: { onLiveEvent?: () => void }
   useEffect(() => {
     if (!token) return;
     const socket: Socket = io(API_URL, {
-      auth: { token },
+      withCredentials: true,
       transports: ['websocket'],
       reconnectionAttempts: 5,
     });

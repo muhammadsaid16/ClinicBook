@@ -12,6 +12,7 @@ const envSchema = z.looseObject({
   APP_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().default(3000),
   REDIS_URL: z.string().optional(),
+  FRONTEND_ORIGIN: z.string().url().default('http://localhost:3101'),
 });
 
 export type Env = z.infer<typeof envSchema>;

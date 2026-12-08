@@ -136,6 +136,15 @@ export class BookingsService {
     }
 
     const booking = await this.prisma.$transaction(async (tx) => {
+      // Serialize new bookings per doctor. The atomic row update takes a lock
+      // that remains held until commit, so the overlap query below sees any
+      // booking created by a request that was waiting on this same doctor.
+      const lock = await tx.doctorProfile.updateMany({
+        where: { id: dto.doctorId },
+        data: { bookingLockVersion: { increment: 1 } },
+      });
+      if (lock.count === 0) throw new NotFoundException('Doctor not found');
+
       const doctor = await tx.doctorProfile.findUnique({ where: { id: dto.doctorId } });
       if (!doctor) throw new NotFoundException('Doctor not found');
       if (!doctor.isAccepting) throw new BadRequestException('Doctor is not accepting bookings');
@@ -156,8 +165,8 @@ export class BookingsService {
         throw new BadRequestException('Requested time is outside the doctor’s working hours');
       }
 
-      // Race-condition guard: the overlap check runs inside the transaction,
-      // so two concurrent requests for the same slot cannot both succeed.
+      // The per-doctor lock makes this check and insert serial with competing
+      // booking requests, including on PostgreSQL.
       const clash = await tx.booking.findFirst({
         where: {
           doctorId: doctor.id,

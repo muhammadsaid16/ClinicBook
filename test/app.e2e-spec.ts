@@ -18,7 +18,14 @@ import type { AddressInfo } from 'node:net';
 import { AppModule } from './../src/app.module.js';
 import { signWebhookPayload } from './../src/payments/webhook-signature.util.js';
 
-const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+const auth = (cookie: string) => ({ Cookie: cookie });
+const cookieValue = (res: { headers: Record<string, string | string[] | undefined> }, name: string) => {
+  const cookies = res.headers['set-cookie'];
+  const values = Array.isArray(cookies) ? cookies : cookies ? [cookies] : [];
+  const cookie = values.find((value) => value.startsWith(`${name}=`));
+  if (!cookie) throw new Error(`Missing ${name} cookie`);
+  return cookie.split(';', 1)[0];
+};
 
 function slotInDays(daysFromNow: number, hourUtc = 10): { dateISO: string; startAtISO: string } {
   const date = new Date(Date.now() + daysFromNow * 24 * 60 * 60 * 1000);
@@ -33,9 +40,9 @@ describe('ClinicBook flow (e2e)', () => {
   let webhookSecret: string;
   let baseUrl: string;
 
-  let adminToken: string;
-  let patientToken: string;
-  let doctorToken: string;
+  let adminCookie: string;
+  let patientCookie: string;
+  let doctorCookie: string;
   let clinicId: string;
   let doctorId: string;
   let serviceId: string;
@@ -96,7 +103,7 @@ describe('ClinicBook flow (e2e)', () => {
       .post('/auth/register')
       .send({ email: 'patient@clinicbook.dev', fullName: 'Demo Patient', password: 'Patient123!' })
       .expect(201);
-    patientToken = res.body.accessToken;
+    patientCookie = cookieValue(res, 'clinicbook_access');
     expect(res.body.user.role).toBe('PATIENT');
     expect(res.body.devEmailVerifyToken).toBeTruthy();
 
@@ -107,7 +114,7 @@ describe('ClinicBook flow (e2e)', () => {
 
     const me = await request(app.getHttpServer())
       .get('/users/me')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(200);
     expect(me.body.isEmailVerified).toBe(true);
     expect(me.body.passwordHash).toBeUndefined();
@@ -121,14 +128,13 @@ describe('ClinicBook flow (e2e)', () => {
 
     const refreshed = await request(app.getHttpServer())
       .post('/auth/refresh')
-      .send({ refreshToken: login.body.refreshToken })
+      .set('Cookie', cookieValue(login, 'clinicbook_refresh'))
       .expect(200);
-    expect(refreshed.body.accessToken).toBeTruthy();
-    patientToken = refreshed.body.accessToken;
+    patientCookie = cookieValue(refreshed, 'clinicbook_access');
 
     await request(app.getHttpServer())
       .post('/auth/refresh')
-      .send({ refreshToken: login.body.refreshToken })
+      .set('Cookie', cookieValue(login, 'clinicbook_refresh'))
       .expect(401);
   });
 
@@ -137,11 +143,11 @@ describe('ClinicBook flow (e2e)', () => {
       .post('/auth/login')
       .send({ email: 'admin@clinicbook.dev', password: 'Admin123!' })
       .expect(200);
-    adminToken = login.body.accessToken;
+    adminCookie = cookieValue(login, 'clinicbook_access');
 
     await request(app.getHttpServer())
       .post('/clinics')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ name: 'Nope Clinic', address: '1 Nowhere St' })
       .expect(403);
   });
@@ -149,14 +155,14 @@ describe('ClinicBook flow (e2e)', () => {
   it('admin creates clinic, doctor, working hours and service', async () => {
     const clinic = await request(app.getHttpServer())
       .post('/clinics')
-      .set(auth(adminToken))
+      .set(auth(adminCookie))
       .send({ name: 'Smile Dental Center', address: '12 Tahrir St, Cairo' })
       .expect(201);
     clinicId = clinic.body.id;
 
     const doctor = await request(app.getHttpServer())
       .post(`/clinics/${clinicId}/doctors`)
-      .set(auth(adminToken))
+      .set(auth(adminCookie))
       .send({
         email: 'doctor@clinicbook.dev',
         fullName: 'Dr. Sara Ahmed',
@@ -170,14 +176,14 @@ describe('ClinicBook flow (e2e)', () => {
     for (let dayOfWeek = 0; dayOfWeek <= 6; dayOfWeek += 1) {
       await request(app.getHttpServer())
         .post(`/doctors/${doctorId}/working-hours`)
-        .set(auth(adminToken))
+        .set(auth(adminCookie))
         .send({ dayOfWeek, startTime: '09:00', endTime: '17:00' })
         .expect(201);
     }
 
     const service = await request(app.getHttpServer())
       .post(`/clinics/${clinicId}/services`)
-      .set(auth(adminToken))
+      .set(auth(adminCookie))
       .send({ name: 'Consultation', durationMinutes: 30, priceCents: 50000 })
       .expect(201);
     serviceId = service.body.id;
@@ -186,7 +192,7 @@ describe('ClinicBook flow (e2e)', () => {
       .post('/auth/login')
       .send({ email: 'doctor@clinicbook.dev', password: 'Doctor123!' })
       .expect(200);
-    doctorToken = doctorLogin.body.accessToken;
+    doctorCookie = cookieValue(doctorLogin, 'clinicbook_access');
   });
 
   it('shows the slot as available, books it, then 409s a double booking', async () => {
@@ -199,7 +205,7 @@ describe('ClinicBook flow (e2e)', () => {
 
     const booking = await request(app.getHttpServer())
       .post('/bookings')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ doctorId, serviceId, startAt: startAtISO })
       .expect(201);
     bookingId = booking.body.id;
@@ -208,7 +214,7 @@ describe('ClinicBook flow (e2e)', () => {
 
     await request(app.getHttpServer())
       .post('/bookings')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ doctorId, serviceId, startAt: startAtISO })
       .expect(409);
 
@@ -221,7 +227,7 @@ describe('ClinicBook flow (e2e)', () => {
   it('creates a payment intent and processes the signed webhook idempotently', async () => {
     const intent = await request(app.getHttpServer())
       .post(`/payments/bookings/${bookingId}/intent`)
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(201);
     paymentProviderRef = intent.body.providerRef;
     expect(intent.body.amountCents).toBe(50000);
@@ -255,7 +261,7 @@ describe('ClinicBook flow (e2e)', () => {
 
     const booking = await request(app.getHttpServer())
       .get(`/bookings/${bookingId}`)
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(200);
     expect(booking.body.paymentStatus).toBe('PAID');
   });
@@ -264,24 +270,24 @@ describe('ClinicBook flow (e2e)', () => {
     const { startAtISO } = slotInDays(6, 13);
     const booking = await request(app.getHttpServer())
       .post('/bookings')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ doctorId, serviceId, startAt: startAtISO })
       .expect(201);
 
     const intent = await request(app.getHttpServer())
       .post(`/payments/bookings/${booking.body.id}/intent`)
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(201);
 
     const paid = await request(app.getHttpServer())
       .post(`/payments/${intent.body.id}/simulate-success`)
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(201);
     expect(paid.body.status).toBe('PAID');
 
     const fetched = await request(app.getHttpServer())
       .get(`/bookings/${booking.body.id}`)
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(200);
     expect(fetched.body.paymentStatus).toBe('PAID');
   });
@@ -290,7 +296,7 @@ describe('ClinicBook flow (e2e)', () => {
     const { startAtISO } = slotInDays(4, 11);
     const booking = await request(app.getHttpServer())
       .post('/bookings')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ doctorId, serviceId, startAt: startAtISO })
       .expect(201);
 
@@ -301,7 +307,7 @@ describe('ClinicBook flow (e2e)', () => {
     });
     await request(app.getHttpServer())
       .patch(`/bookings/${booking.body.id}/cancel`)
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ reason: 'too late' })
       .expect(403);
   });
@@ -309,19 +315,19 @@ describe('ClinicBook flow (e2e)', () => {
   it('doctor completes the appointment and the patient reviews it once', async () => {
     await request(app.getHttpServer())
       .patch(`/bookings/${bookingId}/complete`)
-      .set(auth(doctorToken))
+      .set(auth(doctorCookie))
       .expect(200);
 
     const review = await request(app.getHttpServer())
       .post('/reviews')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ bookingId, rating: 5, comment: 'Excellent care' })
       .expect(201);
     expect(review.body.rating).toBe(5);
 
     await request(app.getHttpServer())
       .post('/reviews')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .send({ bookingId, rating: 4 })
       .expect(409);
 
@@ -334,7 +340,7 @@ describe('ClinicBook flow (e2e)', () => {
     // Status filter on /bookings/mine (regression: validation pipe must accept it)
     const completed = await request(app.getHttpServer())
       .get('/bookings/mine?status=COMPLETED&limit=50')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(200);
     expect(completed.body.items.some((b: { id: string }) => b.id === bookingId)).toBe(true);
     expect(completed.body.items.every((b: { status: string }) => b.status === 'COMPLETED')).toBe(true);
@@ -343,7 +349,7 @@ describe('ClinicBook flow (e2e)', () => {
   it('delivers notifications and admin stats reflect the paid payment', async () => {
     const notifications = await request(app.getHttpServer())
       .get('/notifications')
-      .set(auth(patientToken))
+      .set(auth(patientCookie))
       .expect(200);
     const types = notifications.body.map((n: { type: string }) => n.type);
     expect(types).toContain('BOOKING_CONFIRMED');
@@ -351,14 +357,14 @@ describe('ClinicBook flow (e2e)', () => {
 
     const stats = await request(app.getHttpServer())
       .get('/admin/stats')
-      .set(auth(adminToken))
+      .set(auth(adminCookie))
       .expect(200);
     expect(stats.body.revenueCents).toBe(100000);
     expect(stats.body.paidPaymentsCount).toBe(2);
   });
 
   it('pushes booking.created to the patient over WebSocket', async () => {
-    const socket: Socket = io(baseUrl, { auth: { token: patientToken }, transports: ['websocket'] });
+    const socket: Socket = io(baseUrl, { extraHeaders: { Cookie: patientCookie }, transports: ['websocket'] });
     try {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('socket connect timeout')), 5000);
@@ -383,7 +389,7 @@ describe('ClinicBook flow (e2e)', () => {
       const { startAtISO } = slotInDays(5, 12);
       await request(app.getHttpServer())
         .post('/bookings')
-        .set(auth(patientToken))
+        .set(auth(patientCookie))
         .send({ doctorId, serviceId, startAt: startAtISO })
         .expect(201);
 

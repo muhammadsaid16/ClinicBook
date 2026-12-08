@@ -11,6 +11,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import type { Server, Socket } from 'socket.io';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { Role } from '../common/types.js';
+import { ACCESS_COOKIE, readCookie } from '../auth/auth-cookies.js';
 import {
   BookingCancelled,
   BookingCreated,
@@ -29,13 +30,15 @@ interface SocketUser {
 }
 
 /**
- * Real-time gateway. Clients connect with a JWT access token:
- *   io(url, { auth: { token } })
+ * Real-time gateway. Browser clients authenticate with the HttpOnly access
+ * cookie; non-browser clients may pass a JWT in the Socket.IO auth payload.
  * Rooms: `user:<id>`, `role:<role>`, plus `doctor:<profileId>` and
  * `clinic:<clinicId>` for doctor profiles. Business services publish
  * domain events via EventEmitter2; this gateway fans them out to rooms.
  */
-@WebSocketGateway({ cors: { origin: '*' } })
+@WebSocketGateway({
+  cors: { origin: process.env.FRONTEND_ORIGIN ?? 'http://localhost:3101', credentials: true },
+})
 export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(RealtimeGateway.name);
 
@@ -51,7 +54,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     try {
       const token =
         (client.handshake.auth?.token as string | undefined) ??
-        (client.handshake.query?.token as string | undefined);
+        readCookie(client.handshake.headers.cookie, ACCESS_COOKIE);
       if (!token) throw new Error('missing token');
       const payload = await this.jwtService.verifyAsync<{ sub: string; role: Role; type?: string }>(token, {
         secret: process.env.JWT_ACCESS_SECRET,

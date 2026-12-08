@@ -3,16 +3,15 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   apiGet,
-  getStoredToken,
+  apiPost,
   loginRequest,
   registerRequest,
-  storeToken,
   type SafeUser,
 } from './api';
 
 interface AuthContextValue {
   user: SafeUser | null;
-  token: string | null;
+  token: boolean;
   ready: boolean;
   login: (email: string, password: string) => Promise<SafeUser>;
   register: (input: { email: string; fullName: string; password: string; phone?: string }) => Promise<SafeUser>;
@@ -24,29 +23,25 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SafeUser | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState(false);
   const [ready, setReady] = useState(false);
 
-  // Restore session once on mount: validate the stored token against /users/me.
+  // Restore the session from the HttpOnly access cookie.
   useEffect(() => {
-    const stored = getStoredToken();
-    if (!stored) {
-      setReady(true);
-      return;
-    }
-    setToken(stored);
     apiGet<SafeUser>('/users/me')
-      .then((me) => setUser(me))
+      .then((me) => {
+        setUser(me);
+        setToken(true);
+      })
       .catch(() => {
-        storeToken(null);
-        setToken(null);
+        setUser(null);
+        setToken(false);
       })
       .finally(() => setReady(true));
   }, []);
 
-  const applyAuth = useCallback((accessToken: string, nextUser: SafeUser) => {
-    storeToken(accessToken);
-    setToken(accessToken);
+  const applyAuth = useCallback((nextUser: SafeUser) => {
+    setToken(true);
     setUser(nextUser);
     setReady(true);
     return nextUser;
@@ -55,7 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(
     async (email: string, password: string) => {
       const res = await loginRequest(email, password);
-      return applyAuth(res.accessToken, res.user);
+      return applyAuth(res.user);
     },
     [applyAuth],
   );
@@ -63,14 +58,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (input: { email: string; fullName: string; password: string; phone?: string }) => {
       const res = await registerRequest(input);
-      return applyAuth(res.accessToken, res.user);
+      return applyAuth(res.user);
     },
     [applyAuth],
   );
 
   const logout = useCallback(() => {
-    storeToken(null);
-    setToken(null);
+    void apiPost('/auth/logout').catch(() => undefined);
+    setToken(false);
     setUser(null);
   }, []);
 

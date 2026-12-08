@@ -6,6 +6,9 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
+  "overrides": {
+    "ws": "^8.23.0"
+  },
   "scripts": {
     "build": "nest build",
     "deploy": "nest deploy",
@@ -24,7 +27,9 @@
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
     "db:seed": "node scripts/seed.mjs",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "deploy:workers-api": "bunx wrangler deploy --config wrangler.api.jsonc",
+    "workers-api:secret": "bunx wrangler secret put --config wrangler.api.jsonc"
   },
   "dependencies": {
     "@nestjs/bullmq": "^12.0.2",

@@ -1,9 +1,11 @@
-import { Body, Controller, HttpCode, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
 import type { AuthenticatedUser } from '../common/types.js';
 import { AuthService } from './auth.service.js';
+import { REFRESH_COOKIE, clearAuthCookies, readCookie, setAuthCookies } from './auth-cookies.js';
 import {
   ForgotPasswordDto,
   LoginDto,
@@ -20,22 +22,35 @@ export class AuthController {
 
   @Post('register')
   @ApiOperation({ summary: 'Register a patient account' })
-  register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto);
+  async register(@Body() dto: RegisterDto, @Res({ passthrough: true }) response: Response) {
+    const result = await this.authService.register(dto);
+    setAuthCookies(response, result);
+    const { accessToken: _accessToken, refreshToken: _refreshToken, ...body } = result;
+    return body;
   }
 
   @Post('login')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Login, returns access + refresh tokens' })
-  login(@Body() dto: LoginDto) {
-    return this.authService.login(dto);
+  @ApiOperation({ summary: 'Login and set HttpOnly access and refresh cookies' })
+  async login(@Body() dto: LoginDto, @Res({ passthrough: true }) response: Response) {
+    const result = await this.authService.login(dto);
+    setAuthCookies(response, result);
+    return { user: result.user };
   }
 
   @Post('refresh')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Rotate refresh token, returns a new token pair' })
-  refresh(@Body() dto: RefreshDto) {
-    return this.authService.refresh(dto.refreshToken);
+  @ApiOperation({ summary: 'Rotate the refresh cookie and issue a new access cookie' })
+  async refresh(
+    @Body() dto: RefreshDto = new RefreshDto(),
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const refreshToken = readCookie(request.headers.cookie, REFRESH_COOKIE) ?? dto.refreshToken;
+    if (!refreshToken) throw new UnauthorizedException('Missing refresh token');
+    const result = await this.authService.refresh(refreshToken);
+    setAuthCookies(response, result);
+    return { user: result.user };
   }
 
   @Post('verify-email')
@@ -63,8 +78,9 @@ export class AuthController {
   @HttpCode(200)
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  async logout(@CurrentUser() user: AuthenticatedUser) {
+  async logout(@CurrentUser() user: AuthenticatedUser, @Res({ passthrough: true }) response: Response) {
     await this.authService.logout(user.id);
+    clearAuthCookies(response);
     return { success: true };
   }
 }

@@ -1,0 +1,36 @@
+{
+  "$schema": "./frontend/node_modules/wrangler/config-schema.json",
+  "name": "clinicbook-api",
+  "main": "deploy/cloudflare-api-worker.ts",
+  "compatibility_date": "2026-12-08",
+  "observability": { "enabled": true },
+  "containers": [
+    {
+      "class_name": "ClinicBookContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "base": { "dockerfile": "./Dockerfile" }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "CLINICBOOK_API", "class_name": "ClinicBookContainer" }
+    ]
+  },
+  "exports": {
+    "ClinicBookContainer": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "secrets": {
+    "required": [
+      "DATABASE_URL",
+      "JWT_ACCESS_SECRET",
+      "JWT_REFRESH_SECRET",
+      "PAYMENT_WEBHOOK_SECRET",
+      "FRONTEND_ORIGIN"
+    ]
+  }
+}
