@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: clinicbook-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: clinicbook
+      POSTGRES_PASSWORD: clinicbook
+      POSTGRES_DB: clinicbook
+    ports:
+      - "5432:5432"
+    volumes:
+      - clinicbook-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clinicbook"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: clinicbook-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - clinicbook-redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  clinicbook-pgdata:
+  clinicbook-redisdata:
